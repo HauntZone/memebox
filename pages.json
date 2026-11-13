@@ -59,6 +59,12 @@
 					"style": {
 						"navigationBarTitleText": "魔法阵"
 					}
+				},
+				{
+					"path": "compress/compress",
+					"style": {
+						"navigationBarTitleText": "图片压缩"
+					}
 				}
 			]
 		}

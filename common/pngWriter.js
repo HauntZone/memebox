@@ -33,7 +33,7 @@ function getCrcTable() {
 	return crcTable
 }
 
-function crc32(bytes) {
+export function crc32(bytes) {
 	const table = getCrcTable()
 	let c = 0xffffffff
 	for (let i = 0; i < bytes.length; i++) {
@@ -50,7 +50,7 @@ function writeUint32(target, offset, value) {
 }
 
 // 长度(4) + 类型(4) + 数据 + CRC32(类型+数据)
-function makeChunk(type, data) {
+export function makeChunk(type, data) {
 	const chunk = new Uint8Array(12 + data.length)
 	writeUint32(chunk, 0, data.length)
 	for (let i = 0; i < 4; i++) chunk[4 + i] = type.charCodeAt(i)

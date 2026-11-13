@@ -34,6 +34,7 @@
 					{ name: '光棱坦克', desc: '比较现代化的藏图方式', icon: '▚', color: '#EB2F96', path: '/pages/image/prism-tank/prism-tank' },
 					{ name: '摸头表情', desc: '摸头meme制作', icon: '☛', color: '#FAAD14', path: '/pages/image/petpet/petpet' },
 					{ name: '魔法阵', desc: '发光魔法阵生成', icon: '✵', color: '#722ED1', path: '/pages/image/magic-circle/magic-circle' },
+					{ name: '图片压缩', desc: 'PNG 无损 · JPEG 调质量', icon: '⊟', color: '#2F9E44', path: '/pages/image/compress/compress' },
 					{ name: '二维码', desc: '文本生成二维码', icon: '▦', color: '#269A99', path: '/pages/tools/qrcode/qrcode' },
 					{ name: '计算器', desc: '日常四则运算', icon: '=', color: '#5B8FF9', path: '/pages/tools/calculator/calculator' }
 				]

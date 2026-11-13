@@ -570,13 +570,122 @@ function readFileBytesWeixin(path) {
 }
 // #endif
 
-// #ifdef APP-PLUS
-function readFileBytesApp(path) {
+/**
+ * 把平台给的临时文件复制进应用目录。安卓 10+ 选「原图」时，chooseImage 可能返回
+ * content:// 或公共目录路径，plus.io / compressImage 都可能读不了；saveFile 会走
+ * 平台自己的复制通道，落到应用可读的目录里。返回副本路径，用完要删。
+ */
+function saveTempFile(path) {
 	return new Promise((resolve, reject) => {
-		if (typeof plus === 'undefined' || !plus.io) {
-			reject(new Error('plus 运行时不可用'))
+		if (typeof uni === 'undefined' || typeof uni.saveFile !== 'function') {
+			reject(new Error('saveFile 不可用'))
 			return
 		}
+		uni.saveFile({
+			tempFilePath: path,
+			success: (res) => {
+				const saved = res && res.savedFilePath
+				if (!saved) {
+					reject(new Error('saveFile 没有返回路径'))
+					return
+				}
+				resolve(saved)
+			},
+			fail: (error) => reject(new Error('saveFile 失败：' + describeError(error)))
+		})
+	})
+}
+
+function removeSavedTempFile(path) {
+	if (!path) return
+	try {
+		if (typeof uni !== 'undefined' && typeof uni.removeSavedFile === 'function') {
+			uni.removeSavedFile({ filePath: path, success: () => {}, fail: () => {} })
+		}
+	} catch (error) {
+		// 删不掉就算了
+	}
+	// #ifdef APP-PLUS
+	try {
+		plus.io.resolveLocalFileSystemURL(
+			path,
+			(entry) => {
+				if (entry && entry.remove) entry.remove(() => {}, () => {})
+			},
+			() => {}
+		)
+	} catch (error) {}
+	// #endif
+}
+
+// #ifdef APP-PLUS
+function delay(ms) {
+	return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * 安卓 chooseImage 返回的路径不一定是 plus.io 能直接解析的形式：
+ * - 有的 ROM 给裸绝对路径 /storage/...，而 resolveLocalFileSystemURL 要求带 file://；
+ * - 有的给 content:// URI（Android 10+ 分区存储 / 系统相册选择器）。
+ * 这里把所有可能的写法都列出来逐个试，尽量不依赖某一种 ROM 行为。
+ */
+function appReadCandidates(path) {
+	const list = []
+	const push = (value) => {
+		if (!value) return
+		if (list.indexOf(value) === -1) list.push(value)
+	}
+
+	push(path)
+	if (path.indexOf('file://') === 0) {
+		push(path.slice(7))
+	} else if (path.charAt(0) === '/') {
+		push('file://' + path)
+	}
+	try {
+		const decoded = decodeURIComponent(path)
+		push(decoded)
+		if (decoded.charAt(0) === '/' && decoded.indexOf('file://') !== 0) push('file://' + decoded)
+	} catch (error) {
+		// 不是合法转义，原样就够了
+	}
+	try {
+		push(plus.io.convertLocalFileSystemURL(path))
+	} catch (error) {}
+	try {
+		if (path.indexOf('content://') === 0 && plus.android && typeof plus.android.resolveNativeUri === 'function') {
+			const nativePath = plus.android.resolveNativeUri(path)
+			push(nativePath)
+			if (nativePath && nativePath.charAt(0) === '/') push('file://' + nativePath)
+		}
+	} catch (error) {}
+	return list
+}
+
+function readWithFileSystem(path) {
+	if (typeof uni === 'undefined' || typeof uni.getFileSystemManager !== 'function') {
+		return Promise.reject(new Error('getFileSystemManager 不可用'))
+	}
+	const fs = uni.getFileSystemManager()
+	if (!fs || typeof fs.readFile !== 'function') return Promise.reject(new Error('readFile 不可用'))
+	return new Promise((resolve, reject) => {
+		fs.readFile({
+			filePath: path,
+			success: (res) => {
+				const data = res && res.data
+				if (!data) {
+					reject(new Error('readFile 返回空：' + path))
+					return
+				}
+				resolve(new Uint8Array(data))
+			},
+			fail: (error) => reject(new Error('readFile 失败：' + path + '（' + describeError(error) + '）'))
+		})
+	})
+}
+
+function readWithPlus(path) {
+	return new Promise((resolve, reject) => {
 		plus.io.resolveLocalFileSystemURL(
 			path,
 			(entry) => {
@@ -588,20 +697,110 @@ function readFileBytesApp(path) {
 							const result = String((event.target && event.target.result) || '')
 							const comma = result.indexOf(',')
 							if (comma === -1) {
-								reject(new Error('读文件返回的格式不对'))
+								reject(new Error('读文件返回的格式不对：' + path))
 								return
 							}
 							resolve(new Uint8Array(uni.base64ToArrayBuffer(result.slice(comma + 1))))
 						}
-						reader.onerror = () => reject(new Error('读文件失败'))
+						reader.onerror = () => reject(new Error('读文件失败：' + path))
 						reader.readAsDataURL(file)
 					},
-					() => reject(new Error('取文件失败'))
+					() => reject(new Error('取文件失败：' + path))
 				)
 			},
-			() => reject(new Error('打开文件失败：' + path))
+			(error) =>
+				reject(
+					new Error(
+						'打开文件失败：' + path + (error && error.code ? '（code ' + error.code + '）' : '')
+					)
+				)
 		)
 	})
+}
+
+async function tryReadApp(path) {
+	const candidates = appReadCandidates(path)
+	let lastError = null
+	for (let i = 0; i < candidates.length; i++) {
+		const candidate = candidates[i]
+		try {
+			const bytes = await readWithFileSystem(candidate)
+			if (bytes && bytes.length) return bytes
+		} catch (error) {
+			if (!lastError) lastError = error
+		}
+		try {
+			const bytes = await readWithPlus(candidate)
+			if (bytes && bytes.length) return bytes
+		} catch (error) {
+			lastError = error
+		}
+	}
+	throw lastError || new Error('打开文件失败：' + path)
+}
+
+/** 让平台把图加载一遍，有些端会顺手给出一个可读的本地路径 */
+function normalizeImagePathApp(path) {
+	return new Promise((resolve) => {
+		if (typeof uni === 'undefined' || typeof uni.getImageInfo !== 'function') {
+			resolve('')
+			return
+		}
+		uni.getImageInfo({
+			src: path,
+			success: (res) => resolve((res && res.path) || ''),
+			fail: () => resolve('')
+		})
+	})
+}
+
+/** 最后兜底：平台把选中的文件复制进应用目录，再从副本读 */
+async function trySaveFileApp(path) {
+	const saved = await saveTempFile(path)
+	try {
+		return await tryReadApp(saved)
+	} finally {
+		removeSavedTempFile(saved)
+	}
+}
+
+async function readFileBytesApp(path) {
+	if (typeof plus === 'undefined' || !plus.io) throw new Error('plus 运行时不可用')
+
+	let lastError = null
+	try {
+		return await tryReadApp(path)
+	} catch (error) {
+		lastError = error
+	}
+
+	// 有报告称 App 首次启动时 resolveLocalFileSystemURL 不回调；稍后重试一次
+	await delay(120)
+	try {
+		return await tryReadApp(path)
+	} catch (error) {
+		lastError = error
+	}
+
+	// 平台图像加载器可能给出一个可读的本地路径
+	try {
+		const normalized = await normalizeImagePathApp(path)
+		if (normalized && normalized !== path) return await tryReadApp(normalized)
+	} catch (error) {
+		lastError = error
+	}
+
+	// 最后让平台把文件复制进应用目录再读（安卓 10+ 选原图时 content:// / 公共目录
+	// 路径被分区存储挡住，这是已知有效的绕法）
+	try {
+		return await trySaveFileApp(path)
+	} catch (saveError) {
+		throw new Error(
+			'读取文件失败：' + path +
+			(saveError && saveError.message ? '；' + saveError.message : '') +
+			(lastError && lastError.message ? '；plus.io：' + lastError.message : '')
+		)
+	}
 }
 // #endif
 
@@ -628,6 +827,22 @@ export async function readFileBytes(path) {
 	} catch (error) {
 		return null
 	}
+}
+
+/**
+ * readFileBytes 的「失败要抛错」版本，给图片压缩用 —— 它没有 canvas 兜底，
+ * 读不到原始字节就没法做无损重编码，必须把真实原因（路径、code）露出来给用户看。
+ * 其他工具继续用 readFileBytes 的 null 契约（元数据读不到不该让主流程失败）。
+ */
+export async function readFileBytesStrict(path) {
+	if (!path) throw new Error('缺少文件路径')
+	const platform = platformName()
+	// #ifdef APP-PLUS
+	if (platform === 'app') return await readFileBytesApp(path)
+	// #endif
+	const bytes = await readFileBytes(path)
+	if (!bytes || !bytes.length) throw new Error('读取文件失败：' + path + '（' + platform + '）')
+	return bytes
 }
 
 // ---------------------------------------------------------------- 导出文件（PNG / GIF）
@@ -805,6 +1020,23 @@ export function exportPng(image, fileNamePrefix, pngText) {
 export function exportGif(bytes, fileNamePrefix) {
 	if (!bytes || !bytes.length) return Promise.reject(new Error('GIF 数据为空'))
 	return exportBytes(bytes, fileNamePrefix, 'gif', 'image/gif')
+}
+
+/**
+ * 把现成的 PNG 字节落成文件（图片压缩用）。字节由 common/pngOptimize.js 生成 ——
+ * 已经编码好了，不能再过一遍 encodePng，否则前面的压缩白做。
+ */
+export function exportPngBytes(bytes, fileNamePrefix) {
+	if (!bytes || !bytes.length) return Promise.reject(new Error('PNG 数据为空'))
+	return exportBytes(bytes, fileNamePrefix, 'png', 'image/png')
+}
+
+/**
+ * 把现成的 JPEG 字节落成文件（图片压缩用）。字节由 common/jpegOptimize.js 生成。
+ */
+export function exportJpegBytes(bytes, fileNamePrefix) {
+	if (!bytes || !bytes.length) return Promise.reject(new Error('JPEG 数据为空'))
+	return exportBytes(bytes, fileNamePrefix, 'jpg', 'image/jpeg')
 }
 
 // ---------------------------------------------------------------- 保存

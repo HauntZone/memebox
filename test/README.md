@@ -145,6 +145,63 @@ ELECTRON_RUN_AS_NODE=1 "$CODE" "$T/magicCircle.test.mjs"
   长条，超过某些端的画布尺寸上限；而且它的尺寸必须和页面 `prepareCanvas` 传的**完全一致**，
   否则 App 端旧版 canvas 按 CSS 尺寸绘制、读回来的是错像素。
 
+## 图片压缩（pngOptimize）
+
+`pngOptimize.test.mjs` 覆盖 `common/pngOptimize.js`（PNG 无损重编码）和
+`common/pngReader.js` 的加法式扩展（调色板 / 灰度 1/2/4 位、tRNS 颜色键）。
+JPEG 有损档是另一套纯逻辑，见下面的 `jpegOptimize.test.mjs`。
+
+```bash
+CODE="/c/Users/HauntZone/AppData/Local/Programs/Microsoft VS Code/Code.exe"
+
+T=$(mktemp -d)
+cp common/pngOptimize.js common/pngReader.js common/pngWriter.js common/pako.js "$T/"
+cp test/pngOptimize.test.mjs "$T/"
+printf '{"type":"module"}' > "$T/package.json"
+
+ELECTRON_RUN_AS_NODE=1 "$CODE" "$T/pngOptimize.test.mjs"
+```
+
+**改过 `pngReader.js` 之后，`tanks.test.mjs` 和 `petpet.test.mjs` 也必须重跑**：
+两个模块共用它，扩展是加法式的，但这条回归不能省。
+
+### 不要退化掉的几处
+
+- **每个候选都必须解码回来逐字节比对**（第 10、19 节）。调色板打包/行过滤错一位，
+  肉眼往往看不出来，跳过校验等于把静默 bug 卖出去。校验不过就退回原图。
+- **过滤器评分是有符号绝对值和**（第 4 节）。无符号和会把 255 当成大数，选出更差的过滤器。
+- **亚字节位深的 `bpp` 是 1，不是通道数**（第 15 节）。1 位图一个字节里装 8 个像素。
+- **调色板 MSB-first、末字节未用位清零**（第 7 节）；tRNS 尾部 255 要截掉（第 8 节）。
+- **alpha=0 但 RGB 不同的像素不能合并**（第 9 节），否则就不是「逐字节无损」。
+- **tEXt 原字节照抄**（第 12、18 节）。光棱坦克的显形参数是裸文本，解析重写会让它读不出来。
+- **未知 critical 块要拒绝，unsafe 的未知 ancillary 要丢弃**（第 2、12 节）。
+- **输出必须是独立精确长度的 `Uint8Array`**（第 19 节）。小程序写文件直接拿 `bytes.buffer`。
+
+## 图片压缩的 JPEG 有损档（jpegOptimize）
+
+`jpegOptimize.test.mjs` 覆盖 `common/jpegOptimize.js`（JPEG 纯 JS 重编码）和
+`common/jpegJs.js`（vendored jpeg-js 0.4.4）。**不会调用任何平台 API**。
+
+```bash
+CODE="/c/Users/HauntZone/AppData/Local/Programs/Microsoft VS Code/Code.exe"
+
+T=$(mktemp -d)
+cp common/jpegJs.js common/jpegOptimize.js test/jpegOptimize.test.mjs "$T/"
+printf '{"type":"module"}' > "$T/package.json"
+
+ELECTRON_RUN_AS_NODE=1 "$CODE" "$T/jpegOptimize.test.mjs"
+```
+
+### 不要退化掉的几处
+
+- **解码必须带 `useTArray: true`**（第 1 节）。jpeg-js 默认走 Node 的 `Buffer`，
+  小程序 / 浏览器没有它；打开这个选项后三端拿到同一份 `Uint8Array`。
+- **EXIF orientation 必须烘焙进像素**（第 3、4、5 节）。重编码会丢掉 EXIF，不处理的话
+  手机竖拍照片会躺倒；5~8 还会交换宽高。8 种方向逐像素钉死，大端/小端 EXIF 都测。
+- **尺寸上限要在解码前判**（第 7 节）。纯 JS 解码是整幅 RGBA（12MP = 48MB），
+  先扫 SOF 拿宽高，超限直接拒绝，别先分配再发现。
+- **输入不能被修改**（第 7 节），输出必须是独立精确缓冲（第 6 节）。
+
 ## 页面脚本自检（`pageCheck.mjs`）
 
 上面几套测的都是 `common/` 里的纯逻辑。**页面脚本以前被认为「没法这样测」，其实有一部分可以** ——

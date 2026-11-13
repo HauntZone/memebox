@@ -1,7 +1,7 @@
 # memebox 工具箱
 
 基于 uni-app（Vue 3）开发的移动端小工具箱，包含图像隐藏工具**幻影坦克**、**光棱坦克**，
-素材生成工具**摸头表情**、**魔法阵**，以及二维码生成、计算器等常用小工具。
+素材生成工具**摸头表情**、**魔法阵**，图片压缩工具，以及二维码生成、计算器等常用小工具。
 
 ## 功能一览
 
@@ -11,6 +11,7 @@
 | **光棱坦克** | 把两张图编码进一张不透明图片：正常观看是一张图，显形后是另一张。含「制作」「显形」两个模式                 |
 | **摸头表情** | 上传头像，按五帧手部动作合成循环 GIF，可调头像大小、压扁、水平翻转与帧延时                                 |
 | **魔法阵**   | 按预设 + 随机种子生成发光魔法阵，可加自定义铭文与图片，保存透明底 / 黑底 PNG 与旋转的循环 GIF              |
+| **图片压缩** | PNG 逐字节无损重编码（自适应行过滤 / 调色板 / zlib 9）；JPEG / JPG 按质量档纯 JS 有损重编码                 |
 | 二维码       | 文本生成二维码，四档容错级别，可保存图片                                                                   |
 | 计算器       | 四则运算，支持百分号、正负号、退格、清空                                                                   |
 
@@ -120,8 +121,8 @@
 pages/
   index/          首页。主包只保留它一个页面，启动最快
   tools/          分包：二维码、计算器
-  image/          分包：幻影坦克、光棱坦克、摸头表情、魔法阵
-                  （四者共用同一套图像内核与 PNG / GIF 编码，因此放在同一分包）
+  image/          分包：幻影坦克、光棱坦克、摸头表情、魔法阵、图片压缩
+                  （共用同一套图像内核与 PNG / GIF 编码，因此放在同一分包）
 components/       tool-slider：自研触摸滑块（原生 <slider> 的圆点过小，难以按准）
 common/
   phantomTank.js   幻影坦克算法        ┐
@@ -139,8 +140,11 @@ common/
   magicText.js     字形解析 / 环上排版 / 光栅化排版（纯逻辑）      │
   magicCircle.js   图层模型 / 预设 / 渲染 / 逐帧 / GIF 组装        ┘
   pngReader.js    从文件字节纯 JS 解 PNG ┐
-  pngWriter.js    手写 PNG 字节（含 tEXt）│ 平台无关，但只在平台流程中使用
+  pngWriter.js    手写 PNG 字节（含 tEXt）│ 平台无关；pngReader / pngWriter / pako
+  pngOptimize.js  PNG 无损重编码          │ 同时服务于 PNG 读取与图片压缩
   pako.js         deflate（vendored）    ┘
+  jpegOptimize.js JPEG 有损重编码（EXIF 方向烘焙）┐ 图片压缩专用
+  jpegJs.js       JPEG 编解码（vendored）        ┘
   imagePlatform.js  **唯一的平台代码**：选图 / 读像素 / 导出文件 / 存相册
   *Adapter.js       薄壳，把 canvas id 与文件名前缀填入上面那个文件
 ```
@@ -151,6 +155,7 @@ common/
 | ---------------------------------------------------------- | ----- | ------------------------ | ---------- |
 | [uQRCode](https://github.com/Sansnn/uQRCode)               | 4.0.7 | 二维码生成               | Apache-2.0 |
 | [pako](https://github.com/nodeca/pako)                     | 2.1.0 | deflate，写入 PNG 时使用 | MIT + Zlib |
+| [jpeg-js](https://github.com/jpeg-js/jpeg-js)              | 0.4.4 | JPEG 纯 JS 编解码        | BSD-3 / Apache-2.0 / Adobe BSD-3 |
 | [meme-generator](https://github.com/MeetWq/meme-generator) | —     | 摸头表情的五帧手部素材   | MIT        |
 
 代码库均以**单文件纯 JS** 形式 vendored 在 `common/` 下（本项目不使用 npm），素材与许可证原文

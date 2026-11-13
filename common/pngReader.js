@@ -15,6 +15,9 @@ import { inflate } from './pako.js'
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 // 每个颜色类型每像素几个字节（位深 8 时）
 const CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }
+// PNG 规范允许的「颜色类型 / 位深」组合。16 位一律不支持 —— 降到 8 位是有损的，
+// 解码器不能悄悄做这种转换。type 2/4/6 在 8 位以下也不合法。
+const ALLOWED_DEPTHS = { 0: [1, 2, 4, 8], 2: [8], 3: [1, 2, 4, 8], 4: [8], 6: [8] }
 
 function readUint32(bytes, offset) {
 	return ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0
@@ -80,8 +83,9 @@ export function decodePng(bytes) {
 	}
 
 	const channels = CHANNELS[colorType]
-	// 隔行、非 8 位深都不支持；交给调用方退回 canvas
-	if (!channels || bitDepth !== 8 || interlace !== 0 || !width || !height) return null
+	const depths = ALLOWED_DEPTHS[colorType]
+	// 隔行、16 位、非法组合都不支持；交给调用方退回 canvas
+	if (!channels || !depths || depths.indexOf(bitDepth) === -1 || interlace !== 0 || !width || !height) return null
 	if (!idatParts.length) return null
 
 	// 拼接 IDAT 再解压
@@ -101,8 +105,12 @@ export function decodePng(bytes) {
 		return null
 	}
 
-	const rowBytes = width * channels
+	const bitsPerPixel = channels * bitDepth
+	const rowBytes = Math.ceil((width * bitsPerPixel) / 8)
 	const stride = rowBytes + 1
+	// 反过滤的偏移量是「每像素字节数」而不是通道数：亚字节位深时一个字节里装着
+	// 多个像素，bpp 必须是 1。
+	const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8))
 	if (!raw || raw.length < stride * height) return null
 
 	// 逐行反过滤（PNG 的 5 种行过滤器）
@@ -114,9 +122,9 @@ export function decodePng(bytes) {
 		const up = dst - rowBytes
 		for (let i = 0; i < rowBytes; i++) {
 			const x = raw[src + i]
-			const a = i >= channels ? pixels[dst + i - channels] : 0
+			const a = i >= bpp ? pixels[dst + i - bpp] : 0
 			const b = y > 0 ? pixels[up + i] : 0
-			const c = y > 0 && i >= channels ? pixels[up + i - channels] : 0
+			const c = y > 0 && i >= bpp ? pixels[up + i - bpp] : 0
 			let value
 			if (filter === 0) value = x
 			else if (filter === 1) value = x + a
@@ -128,37 +136,84 @@ export function decodePng(bytes) {
 		}
 	}
 
+	// tRNS 的「透明色键」：type 0 存一个灰度样本，type 2 存 R/G/B 三个样本，
+	// 都按 16 位大端写（8 位图只用低字节）。以前这里只给调色板读了 tRNS，
+	// 带颜色键的灰度/真彩图会被解成不透明 —— 再重编码就会丢透明。
+	let grayKey = -1
+	let redKey = -1
+	let greenKey = -1
+	let blueKey = -1
+	if (paletteAlpha && colorType === 0 && paletteAlpha.length >= 2) {
+		grayKey = (paletteAlpha[0] << 8) | paletteAlpha[1]
+	} else if (paletteAlpha && colorType === 2 && paletteAlpha.length >= 6) {
+		redKey = (paletteAlpha[0] << 8) | paletteAlpha[1]
+		greenKey = (paletteAlpha[2] << 8) | paletteAlpha[3]
+		blueKey = (paletteAlpha[4] << 8) | paletteAlpha[5]
+	}
+
 	// 按颜色类型摊成 RGBA
 	const out = new Uint8ClampedArray(width * height * 4)
-	for (let p = 0, s = 0, d = 0; p < width * height; p++, s += channels, d += 4) {
-		if (colorType === 0) {
-			out[d] = pixels[s]
-			out[d + 1] = pixels[s]
-			out[d + 2] = pixels[s]
-			out[d + 3] = 255
-		} else if (colorType === 2) {
-			out[d] = pixels[s]
-			out[d + 1] = pixels[s + 1]
-			out[d + 2] = pixels[s + 2]
-			out[d + 3] = 255
-		} else if (colorType === 3) {
-			const index = pixels[s]
-			const pi = index * 3
-			if (!palette || pi + 2 >= palette.length) return null
-			out[d] = palette[pi]
-			out[d + 1] = palette[pi + 1]
-			out[d + 2] = palette[pi + 2]
-			out[d + 3] = paletteAlpha && index < paletteAlpha.length ? paletteAlpha[index] : 255
-		} else if (colorType === 4) {
-			out[d] = pixels[s]
-			out[d + 1] = pixels[s]
-			out[d + 2] = pixels[s]
-			out[d + 3] = pixels[s + 1]
-		} else {
-			out[d] = pixels[s]
-			out[d + 1] = pixels[s + 1]
-			out[d + 2] = pixels[s + 2]
-			out[d + 3] = pixels[s + 3]
+	if (bitDepth === 8) {
+		for (let p = 0, s = 0, d = 0; p < width * height; p++, s += channels, d += 4) {
+			if (colorType === 0) {
+				const gray = pixels[s]
+				out[d] = gray
+				out[d + 1] = gray
+				out[d + 2] = gray
+				out[d + 3] = grayKey === gray ? 0 : 255
+			} else if (colorType === 2) {
+				const r = pixels[s]
+				const g = pixels[s + 1]
+				const b = pixels[s + 2]
+				out[d] = r
+				out[d + 1] = g
+				out[d + 2] = b
+				out[d + 3] = redKey === r && greenKey === g && blueKey === b ? 0 : 255
+			} else if (colorType === 3) {
+				const index = pixels[s]
+				const pi = index * 3
+				if (!palette || pi + 2 >= palette.length) return null
+				out[d] = palette[pi]
+				out[d + 1] = palette[pi + 1]
+				out[d + 2] = palette[pi + 2]
+				out[d + 3] = paletteAlpha && index < paletteAlpha.length ? paletteAlpha[index] : 255
+			} else if (colorType === 4) {
+				out[d] = pixels[s]
+				out[d + 1] = pixels[s]
+				out[d + 2] = pixels[s]
+				out[d + 3] = pixels[s + 1]
+			} else {
+				out[d] = pixels[s]
+				out[d + 1] = pixels[s + 1]
+				out[d + 2] = pixels[s + 2]
+				out[d + 3] = pixels[s + 3]
+			}
+		}
+	} else {
+		// 亚字节位深只有 type 0（灰度）和 type 3（调色板）合法，样本按 MSB-first 取。
+		const mask = (1 << bitDepth) - 1
+		for (let y = 0; y < height; y++) {
+			const row = y * rowBytes
+			for (let x = 0; x < width; x++) {
+				const off = x * bitDepth
+				const sample = (pixels[row + (off >> 3)] >> (8 - bitDepth - (off & 7))) & mask
+				const d = (y * width + x) * 4
+				if (colorType === 0) {
+					// 1/2/4 位分别放大 255/85/17 倍，结果一定是整数，没有精度损失。
+					const gray = (sample * 255) / mask
+					out[d] = gray
+					out[d + 1] = gray
+					out[d + 2] = gray
+					out[d + 3] = grayKey === sample ? 0 : 255
+				} else {
+					const pi = sample * 3
+					if (!palette || pi + 2 >= palette.length) return null
+					out[d] = palette[pi]
+					out[d + 1] = palette[pi + 1]
+					out[d + 2] = palette[pi + 2]
+					out[d + 3] = paletteAlpha && sample < paletteAlpha.length ? paletteAlpha[sample] : 255
+				}
+			}
 		}
 	}
 
