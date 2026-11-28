@@ -196,6 +196,7 @@
 				<text v-if="decodeFormatNotice" class="inline-error">{{ decodeFormatNotice }}</text>
 				<text v-if="decodeSizeNotice" class="notice">{{ decodeSizeNotice }}</text>
 				<text v-if="decodeSampleNotice" class="notice">{{ decodeSampleNotice }}</text>
+				<text v-if="decodeCanvasNotice" class="notice">{{ decodeCanvasNotice }}</text>
 			</view>
 
 			<view class="card">
@@ -460,6 +461,9 @@
 				// 选进来的文件是不是 PNG。只有 PNG 能走纯 JS 精确解码，其它格式会退回
 				// canvas，而 canvas 扛不住超大尺寸 —— 提示文案据此分成两档
 				prismIsPng: null,
+				// 本次显形读像素实际走的路径（字节 / canvas），读完从 getDiagnostics 取。
+				// 退回 canvas 时像素可能不准（安卓尤其），据此在界面提示
+				decodeReadPath: '',
 				// 元数据有没有真的生效。没有的话就从图本身反推阈值（见 applyDetectedRange）
 				presetApplied: false,
 				// 已经因为"元数据和像素对不上"退回反推过了，避免来回重算
@@ -629,6 +633,19 @@
 				)
 			},
 
+			// 本次读像素退回 canvas 时提示。光棱坦克的载体是亮度带，canvas 路在安卓上读出的
+			// 像素可能和文件不一致（记录过的故障），16 位 / 隔行的外来 PNG 也会落到这条路。
+			// 只在显形侧提示：制作侧选 JPEG 照片走 canvas 是正常的，不打扰。
+			decodeCanvasNotice() {
+				if (this.decodeReadPath.indexOf('canvas') !== 0) return ''
+				return (
+					'本次读像素走了 ' + this.decodeReadPath + '，没走纯 JS 字节解码。' +
+					'若显形异常优先怀疑这条路：安卓 canvas 读出的像素可能和文件不一致，' +
+					'16 位 / 隔行的外来 PNG 也会落到这里。建议改用本工具导出的 8 位非隔行 PNG，' +
+					'或确认文件能被应用直接读取（安卓 content:// 有时读不到原始字节）'
+				)
+			},
+
 			// 直接把结论说出来，不让人去读数字
 			diagnosisText() {
 				if (this.mode === 'encode') {
@@ -721,6 +738,8 @@
 					} else {
 						this.prismImage = image
 						this.decodeCache = null
+						// 路径标记也跟着清掉，别在新图读进来之前显示上一张的路径
+						this.decodeReadPath = ''
 						// 上一张图如果大到跳过了实时预览，这个标记会留着，得跟着一起清掉
 						this.decodeLiveSkipped = false
 						// 先看这张图有没有自带显形参数（参考实现和我们自己导出的图会写在 PNG 的
@@ -1156,6 +1175,8 @@
 				const target = { width: source.width, height: source.height }
 				await this.prepareCanvas(target.width, target.height)
 				const read = await readPixels(source.path, target, source, this)
+				// 记下这次实际走的路径（字节 / canvas），诊断和界面提示都用它
+				this.decodeReadPath = getDiagnostics().readPath
 				const pixels = this.decodeNativeSize
 					? { width: read.width, height: read.height, data: read.data, step: 1 }
 					: sampleImageOddStep(read, this.edge)
@@ -1432,6 +1453,7 @@
 				const lines = [
 					'平台：' + info.platform + '（' + info.system + '）',
 					'canvas 节点：' + info.canvasNode,
+					'读像素路径：' + info.readPath,
 					'最近读到的像素：' + info.readBytes + ' 字节',
 					'alpha 抽样：' + info.alphaNonZero + '/' + info.alphaSamples + ' 个非零',
 					'最近一次错误：' + (info.lastError || '无')

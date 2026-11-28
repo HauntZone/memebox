@@ -53,6 +53,9 @@ export function platformName() {
 const diag = {
 	platform: '',
 	canvasNode: '未测试',
+	// 本次 readPixels 实际走的路径。canvasNode 在 App 的 canvas 路不会被刷新（沿用旧值），
+	// 区分不了「字节路 vs canvas 路」，所以单独记一个，诊断面板据此判断有没有退回 canvas。
+	readPath: '未测试',
 	readBytes: 0,
 	alphaSamples: 0,
 	alphaNonZero: 0,
@@ -79,6 +82,7 @@ export function getDiagnostics() {
 		platform: diag.platform,
 		system: system,
 		canvasNode: diag.canvasNode,
+		readPath: diag.readPath,
 		readBytes: diag.readBytes,
 		alphaSamples: diag.alphaSamples,
 		alphaNonZero: diag.alphaNonZero,
@@ -512,6 +516,7 @@ async function readPixelsExact(path, target) {
 			: resizeCoverImage(decoded, target.width, target.height)
 		if (!resized) return null
 		diag.canvasNode = '未使用（直接从文件字节解 PNG）'
+		diag.readPath = '字节（纯 JS 解 PNG）'
 		noteReadData(resized.data)
 		return resized
 	} catch (error) {
@@ -530,14 +535,25 @@ export async function readPixels(path, target, source, instance, canvasId) {
 	if (exact) return exact
 
 	const platform = platformName()
+	// 字节路没走通才落到这里。把实际走的 canvas 路记进诊断 —— 这条路在安卓上读出的像素
+	// 可能和文件不一致（记录过的故障），光棱坦克显形异常时它是头号嫌疑，必须能被看见。
 	// #ifdef H5
-	if (platform === 'web') return readPixelsWeb(path, target, source)
+	if (platform === 'web') {
+		diag.readPath = 'canvas（H5）'
+		return readPixelsWeb(path, target, source)
+	}
 	// #endif
 	// #ifdef MP-WEIXIN
-	if (platform === 'mp-weixin') return readPixelsWeixin(path, target, source, instance, canvasId)
+	if (platform === 'mp-weixin') {
+		diag.readPath = 'canvas（小程序）'
+		return readPixelsWeixin(path, target, source, instance, canvasId)
+	}
 	// #endif
 	// #ifdef APP-PLUS
-	if (platform === 'app') return readPixelsApp(path, target, source, canvasId)
+	if (platform === 'app') {
+		diag.readPath = 'canvas（App）'
+		return readPixelsApp(path, target, source, canvasId)
+	}
 	// #endif
 	return Promise.reject(new Error('当前平台还不支持读取像素：' + platform))
 }
