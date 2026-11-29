@@ -66,26 +66,22 @@
 						<switch class="switch" color="#5B8FF9" :checked="invertBlack" @change="onInvertChange('black', $event)" />
 					</view>
 
-					<text class="label row-spaced">白底图亮度 {{ gainWhiteText }}</text>
-					<slider
-						class="slider"
+					<tool-slider
+						label="白底图亮度"
+						:spaced="true"
+						:value="gainWhite"
 						:min="gainWhiteMin"
 						:max="gainWhiteMax"
 						:step="gainStep"
-						:value="gainWhite * gainScale"
-						activeColor="#5B8FF9"
-						block-size="18"
 						@change="onGainChange('white', $event)"
 					/>
-					<text class="label">黑底图亮度 {{ gainBlackText }}</text>
-					<slider
-						class="slider"
+					<tool-slider
+						label="黑底图亮度"
+						:spaced="true"
+						:value="gainBlack"
 						:min="gainBlackMin"
 						:max="gainBlackMax"
 						:step="gainStep"
-						:value="gainBlack * gainScale"
-						activeColor="#5B8FF9"
-						block-size="18"
 						@change="onGainChange('black', $event)"
 					/>
 					<text class="hint">效果强度 = 两张图在同一像素上的亮度差。黑底那张默认压到 0.30（这类工具的标准做法）：压暗后差值才会有 90 左右，两个底才差得明显。调回 1.00 可以保真，但两张普通照片的差接近 0，看起来就是一样的</text>
@@ -192,6 +188,7 @@
 		noteError,
 		platformName
 	} from '@/common/phantomTankAdapter.js'
+	import ToolSlider from '@/components/tool-slider/tool-slider.vue'
 	import ToolCollapse from '@/components/tool-collapse/tool-collapse.vue'
 
 	function emptyImage() {
@@ -199,7 +196,7 @@
 	}
 
 	export default {
-		components: { ToolCollapse },
+		components: { ToolSlider, ToolCollapse },
 		data() {
 			return {
 				mode: 'encode',
@@ -213,15 +210,16 @@
 				grayscale: true,
 				invertWhite: false,
 				invertBlack: false,
+				// 滑块直接用倍数（0.5~1.5 这类）：LIMITS 里存的是整数档位，除 gainScale 换算。
+				// 数值胶囊显示的就是倍数，和提示文案里的 0.30 / 1.00 对得上
 				gainWhite: LIMITS.gainWhiteDefault / LIMITS.gainScale,
 				// 黑底那张默认压到 0.30，这是效果强度的来源
 				gainBlack: LIMITS.gainBlackDefault / LIMITS.gainScale,
-				gainScale: LIMITS.gainScale,
-				gainStep: LIMITS.gainStep,
-				gainWhiteMin: LIMITS.gainWhiteRange[0],
-				gainWhiteMax: LIMITS.gainWhiteRange[1],
-				gainBlackMin: LIMITS.gainBlackRange[0],
-				gainBlackMax: LIMITS.gainBlackRange[1],
+				gainStep: LIMITS.gainStep / LIMITS.gainScale,
+				gainWhiteMin: LIMITS.gainWhiteRange[0] / LIMITS.gainScale,
+				gainWhiteMax: LIMITS.gainWhiteRange[1] / LIMITS.gainScale,
+				gainBlackMin: LIMITS.gainBlackRange[0] / LIMITS.gainScale,
+				gainBlackMax: LIMITS.gainBlackRange[1] / LIMITS.gainScale,
 				edge: LIMITS.edgeDefault,
 				edgeOptions: LIMITS.edgeOptions,
 				resultSrc: '',
@@ -360,11 +358,10 @@
 				this.markDirty()
 			},
 
-			onGainChange(kind, event) {
-				// 滑块是 80~140 的整数档位，除回 100 才是亮度倍数
-				const gain = Number(event.detail.value) / this.gainScale
-				if (kind === 'white') this.gainWhite = gain
-				else this.gainBlack = gain
+			onGainChange(kind, value) {
+				// tool-slider 直接抛 Number（亮度倍数），不是原生滑块的 {detail:{value}}
+				if (kind === 'white') this.gainWhite = value
+				else this.gainBlack = value
 				this.markDirty()
 			},
 
@@ -677,10 +674,6 @@
 
 	.switch {
 		transform: scale(0.85);
-	}
-
-	.slider {
-		margin: 8rpx 0 0;
 	}
 
 	.slots {
